@@ -12,3 +12,8 @@ wheels/
 # Secrets and personal data
 .env
 data/
+
+# Local docs
+CLAUDE.md
+PRD.md
+skills-lock.json
