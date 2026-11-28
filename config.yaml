@@ -1,0 +1,125 @@
+# App settings. Job preferences are stored in the database.
+
+caps:
+  rounds_per_job: 2
+  tailored_per_day: 10
+
+schedule:
+  timezone: America/Halifax
+  checks: ["08:00", "12:00", "17:00"]
+
+search:
+  max_posted_days: 31
+  pause_between_companies_seconds: 1.5
+  research_cache_days: 30
+
+# Company boards to check.
+# company_type: Early-stage startups | Growing companies | Established organizations | Large tech companies
+watchlist:
+  # Atlantic Canada presence
+  - name: CoLab Software
+    board: greenhouse
+    slug: colabsoftware
+    company_type: Growing companies
+    note: St. John's, NL. Remote roles across Canada
+  - name: Cohere
+    board: ashby
+    slug: cohere
+    company_type: Growing companies
+    note: AI lab with a Halifax office
+  - name: Neo Financial
+    board: ashby
+    slug: neofinancial
+    company_type: Growing companies
+    note: Fintech with Halifax roles
+  - name: Hootsuite
+    board: greenhouse
+    slug: hootsuite
+    company_type: Established organizations
+    note: Remote roles open to NB and NS
+
+  # Remote across Canada
+  - name: 1Password
+    board: ashby
+    slug: 1password
+    company_type: Established organizations
+    note: Remote Canada and Toronto
+  - name: Wealthsimple
+    board: ashby
+    slug: wealthsimple
+    company_type: Growing companies
+    note: Toronto and remote Canada
+  - name: Jobber
+    board: ashby
+    slug: jobber
+    company_type: Growing companies
+    note: Toronto and Edmonton
+  - name: Float
+    board: ashby
+    slug: float
+    company_type: Growing companies
+    note: Remote Canada
+  - name: Plooto
+    board: lever
+    slug: plooto
+    company_type: Early-stage startups
+    note: Remote Canada
+  - name: Procurify
+    board: ashby
+    slug: procurify
+    company_type: Growing companies
+    note: Remote Canada
+  - name: Clearco
+    board: ashby
+    slug: clearco
+    company_type: Growing companies
+    note: Toronto and remote Canada
+  - name: Top Hat
+    board: ashby
+    slug: top-hat
+    company_type: Growing companies
+    note: Remote Canada
+  - name: Achievers
+    board: lever
+    slug: achievers
+    company_type: Established organizations
+    note: Toronto and remote Canada
+
+  # Ontario and the West
+  - name: D2L
+    board: greenhouse
+    slug: d2l
+    company_type: Established organizations
+    note: Kitchener, Toronto, Winnipeg, Vancouver or remote Canada
+  - name: Benevity
+    board: ashby
+    slug: benevity
+    company_type: Established organizations
+    note: Calgary and Toronto
+  - name: Faire
+    board: greenhouse
+    slug: faire
+    company_type: Growing companies
+    note: Kitchener-Waterloo and Toronto
+  - name: Mattermost
+    board: greenhouse
+    slug: mattermost
+    company_type: Growing companies
+    note: Toronto
+  - name: Wattpad
+    board: lever
+    slug: wattpad
+    company_type: Established organizations
+    note: Toronto
+
+  # Large tech, remote in Canada
+  - name: GitLab
+    board: greenhouse
+    slug: gitlab
+    company_type: Large tech companies
+    note: Fully remote, many roles open to Canada
+  - name: Elastic
+    board: greenhouse
+    slug: elastic
+    company_type: Large tech companies
+    note: Remote roles in Canada
