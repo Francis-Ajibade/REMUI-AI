@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { API_URL } from "./config";
+import { EFFECT_MS, StageEffect, type StageMoment } from "./StageEffect";
 
-const API_URL = "http://127.0.0.1:8000";
+const MAX_PDF_MB = 5;
 
 type ApplicationRow = {
   key: string;
@@ -34,11 +36,14 @@ function day(value: string | null): string {
   });
 }
 
-function StatusPill({ row, onStage }: { row: ApplicationRow; onStage: (stage: string) => Promise<boolean> }) {
+function StatusPill({ row, onStage }: {
+  row: ApplicationRow;
+  onStage: (stage: string, from: DOMRect) => Promise<boolean>;
+}) {
   const [saved, setSaved] = useState(false);
 
-  async function change(stage: string) {
-    if (await onStage(stage)) {
+  async function change(stage: string, from: DOMRect) {
+    if (await onStage(stage, from)) {
       setSaved(true);
       window.setTimeout(() => setSaved(false), 1200);
     }
@@ -47,7 +52,7 @@ function StatusPill({ row, onStage }: { row: ApplicationRow; onStage: (stage: st
   return (
     <label className={`stage-select st-${row.stage}${saved ? " saved" : ""}`}>
       <span className="visually-hidden">Status for {row.title} at {row.company}</span>
-      <select value={row.stage} onChange={(e) => change(e.target.value)}>
+      <select value={row.stage} onChange={(e) => change(e.target.value, e.currentTarget.getBoundingClientRect())}>
         {STAGES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
       </select>
       <span className="stage-caret" aria-hidden="true">▼</span>
@@ -59,6 +64,37 @@ export function ApplicationsPage() {
   const [data, setData] = useState<Applications | null>(null);
   const [failed, setFailed] = useState(false);
   const [tip, setTip] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [stamps, setStamps] = useState<Record<string, number>>({});
+  const [moment, setMoment] = useState<StageMoment | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const target = useRef<string | null>(null);
+
+  function choose(key: string) {
+    target.current = key;
+    picker.current?.click();
+  }
+
+  async function replace(file: File | undefined) {
+    const key = target.current;
+    if (!file || !key) return;
+    if (file.size > MAX_PDF_MB * 1_000_000 || !file.name.toLowerCase().endsWith(".pdf")) {
+      setNotice(null);
+      setTip(`Pick a PDF under ${MAX_PDF_MB} MB.`);
+      return;
+    }
+    setReplacing(key);
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetch(`${API_URL}/jobs/${key}/resume`, { method: "POST", body: form }).catch(() => null);
+    const result = response?.ok ? await response.json() : { ok: false, message: "The Remui server didn't answer." };
+    setReplacing(null);
+    if (!result.ok) { setNotice(null); setTip(result.message); return; }
+    setTip(null);
+    setNotice(result.message);
+    setStamps((current) => ({ ...current, [key]: Date.now() }));
+  }
 
   useEffect(() => {
     fetch(API_URL + "/applications")
@@ -67,14 +103,26 @@ export function ApplicationsPage() {
       .catch(() => setFailed(true));
   }, []);
 
-  async function setStage(key: string, stage: string): Promise<boolean> {
+  async function setStage(key: string, stage: string, from: DOMRect): Promise<boolean> {
     if (!data) return false;
     const before = data;
-    setData({ ...data, items: data.items.map((row) => (row.key === key ? { ...row, stage } : row)) });
+    const items = data.items.map((row) => (row.key === key ? { ...row, stage } : row));
+    setData({ ...data, items });
     const response = await fetch(`${API_URL}/applications/${key}/stage`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage }),
     }).catch(() => null);
-    if (response?.ok) { setTip(null); return true; }
+    if (response?.ok) {
+      setTip(null);
+      const row = before.items.find((item) => item.key === key);
+      if (row && row.stage !== stage && stage in EFFECT_MS) {
+        setMoment({
+          id: Date.now(), stage, company: row.company,
+          x: from.left + from.width / 2, y: from.top + from.height / 2,
+          active: items.filter((item) => item.stage === "applied" || item.stage === "interviewing").length,
+        });
+      }
+      return true;
+    }
     setData(before);  // revert: the change didn't save
     setTip("That change didn't save. Check that the Remui server is running, then try again.");
     return false;
@@ -99,6 +147,9 @@ export function ApplicationsPage() {
         </p>
       </header>
       {tip ? <p className="ws-tip">{tip}</p> : null}
+      {notice ? <p className="apps-notice">{notice}</p> : null}
+      <input ref={picker} type="file" accept="application/pdf,.pdf" hidden
+             onChange={(e) => { replace(e.target.files?.[0]); e.target.value = ""; }} />
       {data.items.length > 0 ? (
         <section className="card apps-card">
           <table className="apps-table">
@@ -121,13 +172,18 @@ export function ApplicationsPage() {
                     </a>
                   </td>
                   <td className="apps-status">
-                    <StatusPill row={row} onStage={(stage) => setStage(row.key, stage)} />
+                    <StatusPill row={row} onStage={(stage, from) => setStage(row.key, stage, from)} />
                   </td>
                   <td className="apps-date">{day(row.applied_at)}</td>
-                  <td>
-                    <a className="apps-link" href={`${API_URL}/resume/${row.key}/pdf`} target="_blank" rel="noreferrer">
+                  <td className="apps-resume">
+                    <a className="apps-link" href={`${API_URL}/resume/${row.key}/pdf?t=${stamps[row.key] ?? 0}`}
+                       target="_blank" rel="noreferrer">
                       PDF
                     </a>
+                    <button type="button" className="apps-replace" disabled={replacing === row.key}
+                            onClick={() => choose(row.key)}>
+                      {replacing === row.key ? "Uploading" : "Replace"}
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -135,6 +191,7 @@ export function ApplicationsPage() {
           </table>
         </section>
       ) : null}
+      {moment && <StageEffect key={moment.id} moment={moment} onDone={() => setMoment(null)} />}
     </div>
   );
 }

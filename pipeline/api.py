@@ -18,6 +18,8 @@ from pipeline import advisor, companies, company_analysis, db
 from pipeline.analyzer import JobAnalysis, Requirement
 from pipeline.bot.cards import notes
 from pipeline.manual import MIN_DESCRIPTION, add_pasted
+from pipeline.outreach import LEAD_TIMEOUT, find_leads
+from pipeline.startups import find_startups, skills_named
 from pipeline.master import evidence_ids, load_master
 from pipeline.onboarding import (
     QUESTIONS,
@@ -38,11 +40,12 @@ from pipeline.bot.handlers import close_card, deliver, send_next
 from pipeline.check import current_batch
 from pipeline.export import addition_skill, keep_version
 from pipeline.bot.cards import ANSWER_CHOICES
-from pipeline.tailor import answer_rows, folder, folder_name, resume_tailor, tailor
+from pipeline.tailor import Waiting, answer_rows, folder, folder_name, resume_tailor, tailor
 
 env = Env()
 config = load_config()
 app = FastAPI()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -763,7 +766,8 @@ def resume_pdf(key: str) -> FileResponse:
     pdf = (folder / "resume.pdf") if folder else None
     if pdf is None or not pdf.exists():
         raise HTTPException(404, {"field": "key", "message": "No finished resume for this job yet."})
-    return FileResponse(pdf, media_type="application/pdf", filename=pdf.parent.name + ".pdf")
+    return FileResponse(pdf, media_type="application/pdf", filename=pdf.parent.name + ".pdf",
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/activity")
@@ -854,14 +858,18 @@ def found_job(conn, key: str):
     return found
 
 
+FINDING: set[str] = set()  # jobs with a lead search running
+
+
 async def web_tailor(key: str, fingerprint: str, job: Job) -> None:
-    """Run the loop, then send the questions or the PDF to Telegram."""
+    """Run the loop, send the questions or the PDF to Telegram, then find leads."""
     tz = ZoneInfo(config.schedule.timezone)
     try:
         with closing(db.connect()) as conn:
             result = await tailor(conn, env, config, load_master(), env.telegram_user_id, fingerprint, tz)
         async with Bot(env.telegram_bot_token.get_secret_value()) as bot:
             await deliver(bot, env.telegram_user_id, env, key, fingerprint, job, result)
+        await leads_once(fingerprint, job, result)
     except Exception as error:  # tailor() logs the failure; never show error text
         logging.error("Web tailor failed: %s", type(error).__name__)
 
@@ -881,6 +889,166 @@ async def tailor_job(key: str) -> ActionResult:
     BACKGROUND.add(task)
     task.add_done_callback(BACKGROUND.discard)
     return ActionResult(ok=True, message=f"Tailoring {job.title} at {job.company}.")
+
+
+async def web_leads(fingerprint: str, job: Job) -> None:
+    try:
+        with closing(db.connect()) as conn:
+            await asyncio.wait_for(find_leads(conn, env, load_master(), env.telegram_user_id, fingerprint, job),
+                                   LEAD_TIMEOUT)
+    except TimeoutError:
+        with closing(db.connect()) as conn:
+            db.log_event(conn, env.telegram_user_id, "researcher", "failed",
+                         f"Lead search at {job.company} stopped after {LEAD_TIMEOUT // 60} minutes",
+                         fingerprint=fingerprint)
+    except Exception as error:  # log the type only
+        logging.error("Lead search failed: %s", type(error).__name__)
+        with closing(db.connect()) as conn:
+            db.log_event(conn, env.telegram_user_id, "researcher", "failed",
+                         f"Lead search stopped ({type(error).__name__})", fingerprint=fingerprint)
+    finally:
+        FINDING.discard(fingerprint)
+
+
+async def leads_once(fingerprint: str, job: Job, result: Waiting | object) -> None:
+    """Find leads once the PDF is made, unless they are saved or being found."""
+    if isinstance(result, Waiting) or fingerprint in FINDING:
+        return
+    with closing(db.connect()) as conn:
+        if db.lead_names(conn, env.telegram_user_id, fingerprint):
+            return
+    FINDING.add(fingerprint)
+    await web_leads(fingerprint, job)
+
+
+@app.post("/jobs/{key}/leads")
+async def leads_for_job(key: str) -> ActionResult:
+    with closing(db.connect()) as conn:
+        fingerprint, job, _, _ = found_job(conn, key)
+    if fingerprint in FINDING:
+        return ActionResult(ok=False, message="Already looking for people at this company.")
+    FINDING.add(fingerprint)
+    task = asyncio.create_task(web_leads(fingerprint, job))
+    BACKGROUND.add(task)
+    task.add_done_callback(BACKGROUND.discard)
+    return ActionResult(ok=True, message=f"Looking for people at {job.company}. They show up on the Outreach page.")
+
+
+class OutreachJob(BaseModel):
+    key: str
+    company: str
+    title: str
+    url: str
+    job: bool
+    searching: bool
+    leads: list[db.SavedLead]
+
+
+@app.get("/outreach")
+def outreach() -> list[OutreachJob]:
+    with closing(db.connect()) as conn:
+        leads = db.load_outreach(conn, env.telegram_user_id)
+        jobs = {fp: job for fp, _, job, _, _ in db.load_jobs(conn, env.telegram_user_id)}
+        sites = {db.STARTUP_PREFIX + s.key: s.website for s in db.load_startups(conn, env.telegram_user_id)}
+    grouped: dict[str, list[db.SavedLead]] = {}
+    for lead in leads:
+        grouped.setdefault(lead.fingerprint, []).append(lead)
+
+    def title(fp: str) -> str:
+        return "Startup, no open role" if fp.startswith(db.STARTUP_PREFIX) else jobs[fp].title if fp in jobs else ""
+
+    out = [OutreachJob(key=db.job_key(fp), company=items[0].company, title=title(fp),
+                       url=sites.get(fp) or (jobs[fp].url if fp in jobs else ""), job=fp in jobs,
+                       searching=fp in FINDING, leads=items)
+           for fp, items in grouped.items()]
+    out += [OutreachJob(key=db.job_key(fp), company=jobs[fp].company, title=jobs[fp].title, url=jobs[fp].url,
+                        job=True, searching=True, leads=[]) for fp in FINDING if fp not in grouped and fp in jobs]
+    return out
+
+
+class NoteBudget(BaseModel):
+    left: int
+    budget: int
+
+
+@app.get("/outreach/notes")
+def note_budget() -> NoteBudget:
+    budget = config.caps.linkedin_notes_per_month
+    with closing(db.connect()) as conn:
+        sent = db.notes_sent_this_month(conn, env.telegram_user_id, ZoneInfo(config.schedule.timezone))
+    return NoteBudget(left=max(budget - sent, 0), budget=budget)
+
+
+class DraftStatus(BaseModel):
+    status: db.OutreachStatus
+
+
+@app.post("/outreach/drafts/{draft_id}/status")
+def draft_status(draft_id: int, body: DraftStatus) -> ActionResult:
+    with closing(db.connect()) as conn:
+        if not db.set_draft_status(conn, env.telegram_user_id, draft_id, body.status):
+            raise HTTPException(404, {"field": "draft_id", "message": "No such draft."})
+    return ActionResult(ok=True, message=f"Marked {body.status}.")
+
+
+STARTUP_SEARCH: set[str] = set()  # set while a startup search runs
+
+
+class StartupView(db.SavedStartup):
+    skills: list[str]
+    open_role: str | None
+    people: list[db.SavedLead]
+
+
+class StartupList(BaseModel):
+    searching: bool
+    startups: list[StartupView]
+
+
+@app.get("/startups")
+def startups() -> StartupList:
+    master = load_master()
+    with closing(db.connect()) as conn:
+        saved = db.load_startups(conn, env.telegram_user_id)
+        leads = db.load_outreach(conn, env.telegram_user_id)
+        jobs = db.load_jobs(conn, env.telegram_user_id)
+    roles = {" ".join(job.company.lower().split()): db.job_key(fp) for fp, status, job, _, _ in jobs
+             if status not in ("skipped", "rejected")}
+    people: dict[str, list[db.SavedLead]] = {}
+    for lead in leads:
+        people.setdefault(lead.fingerprint, []).append(lead)
+    return StartupList(searching=bool(STARTUP_SEARCH), startups=[
+        StartupView(**s.model_dump(), skills=skills_named(s.about, master),
+                    open_role=roles.get(" ".join(s.name.lower().split())),
+                    people=people.get(db.STARTUP_PREFIX + s.key, []))
+        for s in saved])
+
+
+async def web_startups() -> None:
+    try:
+        with closing(db.connect()) as conn:
+            prefs = db.load_preferences(conn, env.telegram_user_id) or db.Preferences()
+            await find_startups(conn, env, load_master(), prefs, env.telegram_user_id,
+                                config.caps.startups_per_day)
+    except Exception as error:  # log the type only
+        logging.error("Startup search failed: %s", type(error).__name__)
+        with closing(db.connect()) as conn:
+            db.log_event(conn, env.telegram_user_id, "researcher", "failed",
+                         f"Startup search stopped ({type(error).__name__})", target="startups")
+    finally:
+        STARTUP_SEARCH.clear()
+
+
+@app.post("/startups/search")
+async def search_startups() -> ActionResult:
+    if STARTUP_SEARCH:
+        return ActionResult(ok=False, message="Already looking for startups.")
+    STARTUP_SEARCH.add("running")
+    task = asyncio.create_task(web_startups())
+    BACKGROUND.add(task)
+    task.add_done_callback(BACKGROUND.discard)
+    return ActionResult(ok=True, message=f"Looking for founders at {config.caps.startups_per_day} more startups. "
+                                         "This takes a few minutes.")
 
 
 class PasteJob(BaseModel):
@@ -997,11 +1165,18 @@ def after_action(conn: sqlite3.Connection, fingerprint: str, label: str, url: st
     in_background(sync_telegram(db.card_message(conn, env.telegram_user_id, fingerprint), label, url))
 
 
+def close_waiting(conn: sqlite3.Connection, fingerprint: str) -> None:
+    waiting = db.waiting_run(conn, env.telegram_user_id, fingerprint)
+    if waiting:
+        db.finish_run(conn, waiting[0])
+
+
 @app.post("/jobs/{key}/skip")
 async def skip_job(key: str) -> ActionResult:
     with closing(db.connect()) as conn:
         fingerprint, job, _, _ = found_job(conn, key)
         db.set_job_status(conn, env.telegram_user_id, fingerprint, "skipped")
+        close_waiting(conn, fingerprint)
         db.log_event(conn, env.telegram_user_id, "you", "completed", f"Skipped {job.title} at {job.company}",
                      target=f"job-{key}", fingerprint=fingerprint)
         after_action(conn, fingerprint, "Skipped on the web", job.url)
@@ -1014,6 +1189,10 @@ async def applied_job(key: str) -> ActionResult:
     with closing(db.connect()) as conn:
         fingerprint, job, _, _ = found_job(conn, key)
         db.save_application(conn, env.telegram_user_id, fingerprint, job)
+        pdf = folder(env, fingerprint) / "resume.pdf"
+        if pdf.exists():
+            db.save_document(conn, env.telegram_user_id, pdf)
+        close_waiting(conn, fingerprint)
         db.log_event(conn, env.telegram_user_id, "you", "completed", f"Applied to {job.title} at {job.company}",
                      target=f"job-{key}", fingerprint=fingerprint)
         applied = db.applied_today(conn, env.telegram_user_id, tz)
@@ -1139,8 +1318,10 @@ async def web_resume(key: str, fingerprint: str, job: Job, run_id: str, answers:
             await deliver(bot, env.telegram_user_id, env, key, fingerprint, job, result)
     except Exception as error:  # the run logs the failure; never show error text
         logging.error("Web continue failed: %s", type(error).__name__)
+        return
     finally:
         CONTINUING.discard(fingerprint)
+    await leads_once(fingerprint, job, result)
 
 
 @app.post("/jobs/{key}/continue")

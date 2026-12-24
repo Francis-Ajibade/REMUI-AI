@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 
 type Readiness = { field: string; jobs: number; strong: number; close: number };
 type DemandRow = {

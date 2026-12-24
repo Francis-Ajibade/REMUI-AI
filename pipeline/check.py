@@ -16,7 +16,7 @@ from pipeline.onboarding import FIELDS, STUDENT_ANYWHERE, dealbreakers
 from pipeline.rank import (REMOTE_CHOICE, ScoredJob, avoid_reason, closed_reason, closing_date, date_reason,
                            filter_reason, fingerprint, match_percent, order_jobs)
 from pipeline.settings import Company, Config, Env
-from pipeline.sources import ashby, gnb, greenhouse, jobspy, jsearch, lever
+from pipeline.sources import ashby, github, gnb, greenhouse, jobspy, jsearch, lever, reader
 from pipeline.sources.job import Job
 
 
@@ -30,19 +30,33 @@ class RunLog:
         log_event(self.conn, self.user_id, agent, event_type, message, run_id=self.run_id, **extra)
 
 
-async def fetch_board(client: httpx.AsyncClient, company: Company) -> list[Job]:
-    if company.board == "greenhouse":
-        return await greenhouse.fetch_jobs(client, company)
-    if company.board == "lever":
-        return await lever.fetch_jobs(client, company)
-    return await ashby.fetch_jobs(client, company)
+async def get_changed(client: httpx.AsyncClient, url: str, etags: dict[str, str] | None) -> httpx.Response | None:
+    """Fetch a url, or None if it is unchanged since its ETag."""
+    headers = {"If-None-Match": etags[url]} if etags and url in etags else {}
+    response = await client.get(url, headers=headers)
+    if response.status_code == 304:
+        return None
+    response.raise_for_status()
+    if etags is not None and response.headers.get("etag"):
+        etags[url] = response.headers["etag"]
+    return response
 
 
-async def fetch_watchlist(client: httpx.AsyncClient, config: Config, run: RunLog) -> list[Job]:
+BOARDS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby}
+
+
+async def fetch_board(client: httpx.AsyncClient, company: Company, etags: dict[str, str] | None = None) -> list[Job]:
+    board = BOARDS[company.board]
+    response = await get_changed(client, board.URL.format(slug=company.slug), etags)
+    return board.parse(company, response.json()) if response else []
+
+
+async def fetch_watchlist(client: httpx.AsyncClient, config: Config, run: RunLog,
+                          etags: dict[str, str] | None = None) -> list[Job]:
     jobs, failed = [], 0
     for company in config.watchlist:
         try:
-            jobs += await fetch_board(client, company)
+            jobs += await fetch_board(client, company, etags)
         except (httpx.HTTPError, ValueError) as error:
             failed += 1
             run.event("fetcher", "failed", f"Could not read {company.name}'s board ({type(error).__name__})",
@@ -52,6 +66,46 @@ async def fetch_watchlist(client: httpx.AsyncClient, config: Config, run: RunLog
     run.event("fetcher", "completed", f"Read {read} of {len(config.watchlist)} company boards: {len(jobs)} postings",
               detail={"boards_read": read, "boards_failed": failed, "postings": len(jobs)})
     return jobs
+
+
+async def fetch_github(client: httpx.AsyncClient, config: Config, run: RunLog,
+                       etags: dict[str, str] | None = None) -> list[Job]:
+    jobs = []
+    for feed in config.github_feeds:
+        try:
+            response = await get_changed(client, feed.url, etags)
+            jobs += github.parse(feed, response.text) if response else []
+        except (httpx.HTTPError, ValueError) as error:
+            run.event("fetcher", "failed", f"Could not read {feed.name} ({type(error).__name__})", target=feed.name)
+    run.event("fetcher", "completed", f"Read {len(config.github_feeds)} GitHub internship lists: {len(jobs)} rows",
+              target="github", detail={"postings": len(jobs)})
+    return jobs
+
+
+READS_PER_CHECK = 20
+
+
+async def read_postings(new_jobs: dict[str, Job], run: RunLog) -> None:
+    """Read the full postings of new GitHub rows."""
+    missing = sorted((key for key, job in new_jobs.items() if not job.description),
+                     key=lambda key: new_jobs[key].posted_at, reverse=True)
+    if not missing:
+        return
+    read = 0
+    async with httpx.AsyncClient(timeout=60, headers={"User-Agent": USER_AGENT}) as client:
+        for key in missing:
+            job = new_jobs.pop(key)
+            if read == READS_PER_CHECK:
+                continue
+            read += 1
+            try:
+                new_jobs[key] = job.model_copy(update={"description": await reader.read_page(client, job.url)})
+            except httpx.HTTPError as error:
+                run.event("fetcher", "failed", f"Could not read {job.title} at {job.company} "
+                          f"({type(error).__name__})", target="reader")
+    run.event("fetcher", "completed", f"Read {read} postings from the GitHub lists, "
+              f"{len(missing) - read} left for the next check", target="reader",
+              detail={"read": read, "left": len(missing) - read})
 
 
 async def fetch_gnb(client: httpx.AsyncClient, run: RunLog) -> list[Job]:
@@ -162,14 +216,19 @@ async def fetch_jobspy(preferences: Preferences, run: RunLog, first_check: bool)
 USER_AGENT = "Remui/0.1 (personal job search tool)"
 
 
-async def fetch_all(env: Env, config: Config, preferences: Preferences, run: RunLog,
-                    first_check: bool) -> list[Job]:
+async def fetch_all(env: Env, config: Config, preferences: Preferences, run: RunLog, first_check: bool,
+                    quick: bool = False, etags: dict[str, str] | None = None) -> list[Job]:
+    """Fetch every source, or only boards and GitHub lists when quick."""
     async with httpx.AsyncClient(timeout=40, headers={"User-Agent": USER_AGENT}) as client:
-        from_boards = await fetch_watchlist(client, config, run)
+        from_boards = await fetch_watchlist(client, config, run, etags)
+        from_github = await fetch_github(client, config, run, etags)
+        if quick:
+            return from_boards + from_github
         from_gnb = await fetch_gnb(client, run)
         from_jsearch = await fetch_jsearch(client, env, preferences, run, first_check)
     from_jobspy = await fetch_jobspy(preferences, run, first_check)
-    return from_boards + from_gnb + from_jsearch + from_jobspy  # direct sources first; dedupe keeps the first copy
+    # direct sources first
+    return from_boards + from_github + from_gnb + from_jsearch + from_jobspy
 
 
 ANALYZER_AT_ONCE = 8
@@ -235,7 +294,9 @@ def current_batch(conn: sqlite3.Connection, user_id: int, config: Config, now: d
     return Batch(*latest_batch(conn, user_id), goal_met)
 
 
-async def run_check(conn: sqlite3.Connection, env: Env, config: Config, user_id: int) -> list[ScoredJob]:
+async def run_check(conn: sqlite3.Connection, env: Env, config: Config, user_id: int, quick: bool = False,
+                    etags: dict[str, str] | None = None) -> list[ScoredJob]:
+    """Run one check: fetch, filter, analyze and rank."""
     preferences = load_preferences(conn, user_id)
     if preferences is None:
         return []
@@ -243,9 +304,9 @@ async def run_check(conn: sqlite3.Connection, env: Env, config: Config, user_id:
     first_check = finished_checks(conn, user_id) == 0
     run_id = start_run(conn, user_id, "check", "fetching")
     run = RunLog(conn, user_id, run_id)
-    run.event("manager", "started", "Started a check")
+    run.event("manager", "started", "Started a quick check of the boards" if quick else "Started a check")
     try:
-        postings = await fetch_all(env, config, preferences, run, first_check)
+        postings = await fetch_all(env, config, preferences, run, first_check, quick, etags)
         update_run(conn, run_id, stage="filtering", counts={"fetched": len(postings)})
         now = datetime.now(timezone.utc)
         kept = [job for job in postings if filter_reason(job, preferences, config.search.max_posted_days, now) is None]
@@ -257,6 +318,7 @@ async def run_check(conn: sqlite3.Connection, env: Env, config: Config, user_id:
         run.event("manager", "progress",
                   f"Kept {len(kept)} of {len(postings)} postings, {len(unique)} unique, {len(new_jobs)} new",
                   detail={"kept": len(kept), "unique": len(unique), "new": len(new_jobs)})
+        await read_postings(new_jobs, run)
         update_run(conn, run_id, stage="analyzing", counts={"kept": len(kept), "unique": len(unique), "new": len(new_jobs)})
         master = load_master()
         valid_ids = evidence_ids(master)

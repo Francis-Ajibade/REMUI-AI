@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
+from pipeline.graph.schemas import Lead
 from pipeline.sources.job import Job
 
 DB_PATH = Path("data/pipeline.db")
@@ -35,6 +36,7 @@ class Preferences(BaseModel):
     start_term: str | None = None
     reach: list[str] = []
     target: list[str] = []
+    startups: list[str] = []
 
 
 EVENTS_TABLE = """CREATE TABLE IF NOT EXISTS {name} (
@@ -186,6 +188,64 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
             PRIMARY KEY (user_id, key)
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS outreach_leads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL,
+            company TEXT NOT NULL,
+            person_name TEXT NOT NULL,
+            role_title TEXT NOT NULL,
+            lead_type TEXT NOT NULL,
+            source_url TEXT NOT NULL,
+            why TEXT NOT NULL,
+            linkedin_url TEXT,
+            public_email TEXT,
+            email_source_url TEXT,
+            email_verified_on TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (user_id, fingerprint, person_name),
+            CHECK (public_email IS NULL OR (email_source_url IS NOT NULL AND email_verified_on IS NOT NULL))
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS outreach_drafts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            lead_id INTEGER NOT NULL REFERENCES outreach_leads(id),
+            channel TEXT NOT NULL CHECK (channel IN ('linkedin_note', 'email_draft')),
+            subject TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'sent', 'replied', 'skipped')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS poll_state (
+            url TEXT PRIMARY KEY,
+            etag TEXT NOT NULL,
+            checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS startups (
+            user_id INTEGER NOT NULL,
+            key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            website TEXT NOT NULL,
+            about TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('yc', 'yours')),
+            tags TEXT NOT NULL DEFAULT '[]',
+            yc_url TEXT,
+            company_email TEXT,
+            email_source_url TEXT,
+            email_verified_on TEXT,
+            searched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, key),
+            CHECK (company_email IS NULL OR (email_source_url IS NOT NULL AND email_verified_on IS NOT NULL))
+        )"""
+    )
     add_batch_columns(conn)
     add_skill_reqs(conn)
     return conn
@@ -315,6 +375,34 @@ def card_message(conn: sqlite3.Connection, user_id: int, fingerprint: str) -> in
     row = conn.execute("SELECT card_message FROM jobs WHERE user_id = ? AND fingerprint = ?",
                        (user_id, fingerprint)).fetchone()
     return row[0] if row else None
+
+
+def add_to_batch(conn: sqlite3.Connection, user_id: int, fingerprint: str, message_id: int) -> None:
+    """Add an alerted job to the newest batch."""
+    number = conn.execute("SELECT MAX(batch) FROM jobs WHERE user_id = ?", (user_id,)).fetchone()[0] or 1
+    with conn:
+        conn.execute(
+            """UPDATE jobs SET status = 'shown', batch = ?, card_message = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE user_id = ? AND fingerprint = ?""", (number, message_id, user_id, fingerprint))
+
+
+def load_etags(conn: sqlite3.Connection) -> dict[str, str]:
+    return dict(conn.execute("SELECT url, etag FROM poll_state").fetchall())
+
+
+def save_etags(conn: sqlite3.Connection, etags: dict[str, str]) -> None:
+    with conn:
+        conn.executemany(
+            """INSERT INTO poll_state (url, etag) VALUES (?, ?)
+               ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, checked_at = CURRENT_TIMESTAMP""",
+            list(etags.items()))
+
+
+def analyzed_since(conn: sqlite3.Connection, user_id: int, since: str) -> set[str]:
+    """Waiting jobs first stored since a UTC time."""
+    rows = conn.execute("SELECT fingerprint FROM jobs WHERE user_id = ? AND status = 'analyzed' AND "
+                        "first_seen_at >= ?", (user_id, since)).fetchall()
+    return {row[0] for row in rows}
 
 
 def job_batches(conn: sqlite3.Connection, user_id: int) -> dict[str, int]:
@@ -679,3 +767,151 @@ def cleanup(conn: sqlite3.Connection, days: int = 30) -> None:
             (cutoff,),
         )
         conn.execute("DELETE FROM events WHERE at < datetime('now', ?)", (cutoff,))
+
+
+OutreachStatus = Literal["draft", "sent", "replied", "skipped"]
+Channel = Literal["linkedin_note", "email_draft"]
+
+
+def save_lead(conn: sqlite3.Connection, user_id: int, fingerprint: str, company: str, lead: Lead,
+              verified_on: str | None) -> int | None:
+    """Save a lead; None if already saved."""
+    with conn:
+        cursor = conn.execute(
+            """INSERT INTO outreach_leads (user_id, fingerprint, company, person_name, role_title, lead_type,
+                   source_url, why, linkedin_url, public_email, email_source_url, email_verified_on)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (user_id, fingerprint, person_name) DO NOTHING""",
+            (user_id, fingerprint, company, lead.name, lead.role, lead.lead_type, lead.source_url, lead.why,
+             lead.linkedin_url, lead.public_email, lead.email_source_url, verified_on))
+    return cursor.lastrowid if cursor.rowcount else None
+
+
+def save_draft(conn: sqlite3.Connection, user_id: int, lead_id: int, channel: Channel, body: str,
+               subject: str = "") -> int:
+    """Save a draft; an email draft needs a published address."""
+    if channel == "email_draft":
+        row = conn.execute("SELECT public_email, email_source_url FROM outreach_leads WHERE id = ? AND user_id = ?",
+                           (lead_id, user_id)).fetchone()
+        if not row or not row[0] or not row[1]:
+            raise ValueError("an email draft needs a public email and the page it was published on")
+    with conn:
+        cursor = conn.execute("INSERT INTO outreach_drafts (user_id, lead_id, channel, subject, body) "
+                              "VALUES (?, ?, ?, ?, ?)", (user_id, lead_id, channel, subject, body))
+    return cursor.lastrowid
+
+
+def lead_names(conn: sqlite3.Connection, user_id: int, fingerprint: str) -> set[str]:
+    rows = conn.execute("SELECT person_name FROM outreach_leads WHERE user_id = ? AND fingerprint = ?",
+                        (user_id, fingerprint)).fetchall()
+    return {row[0] for row in rows}
+
+
+class SavedDraft(BaseModel):
+    id: int
+    channel: Channel
+    subject: str
+    body: str
+    status: OutreachStatus
+
+
+class SavedLead(BaseModel):
+    id: int
+    fingerprint: str
+    company: str
+    name: str
+    role: str
+    lead_type: str
+    source_url: str
+    why: str
+    linkedin_url: str | None
+    public_email: str | None
+    email_source_url: str | None
+    email_verified_on: str | None
+    drafts: list[SavedDraft] = []
+
+
+def load_outreach(conn: sqlite3.Connection, user_id: int) -> list[SavedLead]:
+    """Every lead with its drafts, newest first."""
+    leads = [SavedLead(id=r[0], fingerprint=r[1], company=r[2], name=r[3], role=r[4], lead_type=r[5],
+                       source_url=r[6], why=r[7], linkedin_url=r[8], public_email=r[9], email_source_url=r[10],
+                       email_verified_on=r[11])
+             for r in conn.execute(
+                 """SELECT id, fingerprint, company, person_name, role_title, lead_type, source_url, why, linkedin_url,
+                           public_email, email_source_url, email_verified_on
+                    FROM outreach_leads WHERE user_id = ? ORDER BY id DESC""", (user_id,))]
+    by_id = {lead.id: lead for lead in leads}
+    for lead_id, draft_id, channel, subject, body, status in conn.execute(
+            "SELECT lead_id, id, channel, subject, body, status FROM outreach_drafts WHERE user_id = ? ORDER BY id",
+            (user_id,)):
+        if lead_id in by_id:
+            by_id[lead_id].drafts.append(SavedDraft(id=draft_id, channel=channel, subject=subject, body=body,
+                                                    status=status))
+    return leads
+
+
+def notes_sent_this_month(conn: sqlite3.Connection, user_id: int, tz: ZoneInfo) -> int:
+    start = datetime.now(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return conn.execute(
+        """SELECT COUNT(*) FROM outreach_drafts
+           WHERE user_id = ? AND channel = 'linkedin_note' AND status IN ('sent', 'replied') AND updated_at >= ?""",
+        (user_id, start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
+    ).fetchone()[0]
+
+
+def set_draft_status(conn: sqlite3.Connection, user_id: int, draft_id: int, status: OutreachStatus) -> bool:
+    with conn:
+        cursor = conn.execute("UPDATE outreach_drafts SET status = ?, updated_at = CURRENT_TIMESTAMP "
+                              "WHERE id = ? AND user_id = ?", (status, draft_id, user_id))
+    return cursor.rowcount == 1
+
+
+
+STARTUP_PREFIX = "startup|"
+
+
+class SavedStartup(BaseModel):
+    key: str
+    name: str
+    website: str
+    about: str
+    source: Literal["yc", "yours"]
+    tags: list[str]
+    yc_url: str | None
+    company_email: str | None
+    email_source_url: str | None
+    email_verified_on: str | None
+    searched_at: str
+
+
+def save_startup(conn: sqlite3.Connection, user_id: int, startup: SavedStartup) -> bool:
+    """Save a startup; False if already saved."""
+    with conn:
+        cursor = conn.execute(
+            """INSERT INTO startups (user_id, key, name, website, about, source, tags, yc_url, company_email,
+                   email_source_url, email_verified_on)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (user_id, key) DO NOTHING""",
+            (user_id, startup.key, startup.name, startup.website, startup.about, startup.source,
+             json.dumps(startup.tags), startup.yc_url, startup.company_email, startup.email_source_url,
+             startup.email_verified_on))
+    return cursor.rowcount == 1
+
+
+def load_startups(conn: sqlite3.Connection, user_id: int) -> list[SavedStartup]:
+    rows = conn.execute(
+        """SELECT key, name, website, about, source, tags, yc_url, company_email, email_source_url,
+                  email_verified_on, searched_at
+           FROM startups WHERE user_id = ? ORDER BY searched_at DESC, rowid DESC""", (user_id,)).fetchall()
+    return [SavedStartup(key=r[0], name=r[1], website=r[2], about=r[3], source=r[4], tags=json.loads(r[5]),
+                         yc_url=r[6], company_email=r[7], email_source_url=r[8], email_verified_on=r[9],
+                         searched_at=r[10]) for r in rows]
+
+
+def contacted_companies(conn: sqlite3.Connection, user_id: int) -> set[str]:
+    """Company names already searched, applied to or contacted."""
+    rows = conn.execute(
+        """SELECT name FROM startups WHERE user_id = ?
+           UNION SELECT company FROM applications WHERE user_id = ?
+           UNION SELECT company FROM outreach_leads WHERE user_id = ?""", (user_id, user_id, user_id)).fetchall()
+    return {" ".join(row[0].lower().split()) for row in rows}

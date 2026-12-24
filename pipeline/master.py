@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Literal
@@ -33,8 +34,13 @@ class Project(BaseModel):
     name: str
     status: str
     context: str | None = None
+    on_hold: bool = False
     stack: list[str] = []
     bullets: list[Bullet] = []
+
+
+def is_course(project: Project) -> bool:
+    return "course" in (project.context or "").lower()
 
 
 class Education(BaseModel):
@@ -45,6 +51,7 @@ class Education(BaseModel):
     institution: str
     location: str
     dates: str
+    extended_dates: str | None = None
     coursework: list[str] = []
     awards: list[str] = []
 
@@ -96,6 +103,7 @@ class Master(BaseModel):
     projects: list[Project] = []
     skills: list[Skill] = []
     certifications: list[Certification] = []
+    never_claim: list[str] = []
 
 
 def all_ids(master: Master) -> list[str]:
@@ -109,12 +117,21 @@ def all_ids(master: Master) -> list[str]:
     return ids
 
 
-def load_master(path: Path = Path("data/master.yaml")) -> Master:
+def held_name(project: Project) -> str:
+    return re.split(r"[\s:.]", project.name)[0]  # "Litmus.ai: AI Code ..." -> "Litmus"
+
+
+def load_master(path: Path = Path("data/master.yaml"), include_on_hold: bool = False) -> Master:
+    """Load the master file, leaving out on-hold projects."""
     master = Master(**yaml.safe_load(path.read_text()))
     dupes = [i for i, n in Counter(all_ids(master)).items() if n > 1]
     if dupes:
         raise ValueError(f"Duplicate IDs in master file: {dupes}")
-    return master
+    if include_on_hold:
+        return master
+    held = [p for p in master.projects if p.on_hold]
+    return master.model_copy(update={"projects": [p for p in master.projects if not p.on_hold],
+                                     "never_claim": master.never_claim + [held_name(p) for p in held]})
 
 
 def evidence_ids(master: Master) -> set[str]:

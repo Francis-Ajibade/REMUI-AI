@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { AGENT_LOOKS, type AgentEvent } from "./GhostLayer";
 import { AGENTS, EMPTY, advance, type AgentCard, type Graph, type Packet } from "./flow";
 import { BriefcaseIcon, PenIcon, SearchIcon, ShieldIcon, TargetIcon, UserIcon } from "./icons";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 
 /** Fixed places on the canvas (viewBox 1000 x 600). The map never grows; nodes change state in place. */
 const SPOT: Record<string, { x: number; y: number }> = {

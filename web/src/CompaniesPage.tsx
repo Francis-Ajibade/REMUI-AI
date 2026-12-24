@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentEvent } from "./GhostLayer";
 import { openResume } from "./Questions";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 
 type Section = "dream" | "target" | "local" | "remote";
 type Summary = { key: string; name: string; names: string[]; roles: number; moved: boolean; analyzed: boolean; new_roles: number };

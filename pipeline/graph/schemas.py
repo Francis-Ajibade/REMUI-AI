@@ -23,6 +23,7 @@ class Resume(BaseModel):
     experience: list[Entry] = []
     projects: list[Entry] = []
     skills: list[str] = []  # skill or skill-addition IDs, in display order
+    coursework: list[str] = []
 
 
 class Keyword(BaseModel):
@@ -82,12 +83,13 @@ class PatchDraft(BaseModel):
     changes: list[Change] = []
     summary: str | None = None  # None keeps the current one
     skills: list[str] | None = None  # None keeps the current one
+    coursework: list[str] | None = None
     questions: list[Question] = []
     additions: list[Addition] = []
 
 
 CodeKind = Literal["unbacked_line", "invented_number", "em_dash", "copied_bullet", "over_one_page",
-                   "missing_keyword"]
+                   "missing_keyword", "blocked_term", "too_many_courses"]
 ReviewKind = Literal["weak_verb", "no_result", "wrong_emphasis", "forced_keyword", "stretch"]
 
 
@@ -121,3 +123,40 @@ class Review(BaseModel):
     keywords: list[Keyword]
     mistakes: list[ReviewMistake]  # stretch notes become questions for me
     score: int = Field(ge=1, le=10)  # display only, never stops the loop
+
+
+LeadType = Literal["founder_or_cto", "engineering_manager", "hiring_manager", "engineer", "alumni"]
+
+
+class Lead(BaseModel):
+    name: str
+    role: str
+    lead_type: LeadType
+    source_url: str
+    why: str
+    linkedin_url: str | None = None
+    public_email: str | None = None
+    email_source_url: str | None = None
+
+
+class Leads(BaseModel):
+    leads: list[Lead]
+
+
+class PlaceTag(BaseModel):
+    tag: Literal["Canada", "US", "Fully remote"]
+    quote: str
+    source_url: str
+
+
+class FoundStartup(BaseModel):
+    website: str | None = None
+    founders: list[Lead]
+    places: list[PlaceTag]
+
+
+class OutreachDraft(BaseModel):
+    linkedin_note: str
+    email_subject: str = ""
+    email_body: str = ""
+    proof_ids: list[str] = []

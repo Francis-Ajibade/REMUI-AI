@@ -31,6 +31,8 @@ class Caps(BaseModel):
 
     rounds_per_job: int = 2
     tailored_per_day: int = 10
+    startups_per_day: int = 5
+    linkedin_notes_per_month: int = 3
 
 
 class Schedule(BaseModel):
@@ -38,6 +40,8 @@ class Schedule(BaseModel):
 
     timezone: str = "America/Halifax"
     checks: list[time] = [time(8), time(12), time(17)]
+    poll_minutes: int = 10
+    startup_search: time = time(8, 30)
 
     @field_validator("timezone")
     @classmethod
@@ -74,6 +78,14 @@ class Company(BaseModel):
         return value
 
 
+class GithubFeed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    url: str
+    format: Literal["simplify_json", "markdown_table"]
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +93,7 @@ class Config(BaseModel):
     schedule: Schedule = Schedule()
     search: Search = Search()
     watchlist: list[Company] = []
+    github_feeds: list[GithubFeed] = []
 
 
 def load_config(path: Path = Path("config.yaml")) -> Config:

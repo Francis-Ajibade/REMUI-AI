@@ -64,9 +64,16 @@ FIELDS = {
 
 AVOID_OPTIONS = {
     "Senior roles": "Senior, lead, staff or principal level, even when the title does not say so",
-    "Requires citizenship or permanent residency": "Open only to citizens or permanent residents",
+    "Requires citizenship or permanent residency": "Open only to citizens or permanent residents, including "
+                                                   "roles that need SWPP funding eligibility",
     "Requires security clearance": "Needs a government security clearance",
     "Unpaid roles": "Volunteer work or unpaid internships",
+    "Requires co-op enrolment": "Must be enrolled in an accredited co-op program, or the term is a mandatory "
+                                "8 to 16 months",
+    "Requires past internships": "Asks for 2 or more previous software internships as a requirement",
+    "GPA minimum": "Sets a minimum GPA of 3.3 or higher",
+    "Stack I don't use": "The core required stack is C++, CUDA, Rust, LLVM, Hadoop, Splunk, Snowflake, "
+                         "Databricks or ASP.NET WebForms",
 }
 
 QUESTIONS: list[Question] = [
@@ -120,6 +127,14 @@ QUESTIONS: list[Question] = [
         text="Which companies do you really want and could get soon?",
         description="Type each company's name. These are your Target tier. Every other company counts "
                     "as Base.",
+        pattern=COMPANY_NAME,
+        format_hint=COMPANY_HINT,
+    ),
+    Question(
+        field="startups", stage=1, label="Startups to reach", kind="many", required=False,
+        text="Which startups would you like to message, even without an open role?",
+        description="Type each startup's name. Remui finds its founders and drafts a note for you to send. "
+                    "Small Y Combinator startups in Canada or open to remote work are added on their own.",
         pattern=COMPANY_NAME,
         format_hint=COMPANY_HINT,
     ),

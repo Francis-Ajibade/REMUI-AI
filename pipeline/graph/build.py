@@ -16,6 +16,7 @@ from pipeline.graph.prompts.write import job_text, patch_text
 from pipeline.graph.schemas import Answer, Question
 from pipeline.graph.state import JobState
 from pipeline.master import Master, evidence_ids
+from pipeline.rank import returning_to_school
 from pipeline.settings import Env
 from pipeline.verify import keyword_check, page_check, still_to_fix, style_check, verify
 
@@ -56,7 +57,8 @@ def build_graph(env: Env, master: Master, max_rounds: int, writer=None, patcher=
     def check_node(state: JobState) -> dict:
         draft = state["draft"]
         clean, removed, tool_questions = verify(draft.resume, master, draft.additions)
-        clean, pdf, trimmed = fit_to_page(clean, master, draft.additions, Path(state["folder"]) / "draft")
+        clean, pdf, trimmed = fit_to_page(clean, master, draft.additions, Path(state["folder"]) / "draft",
+                                          returning_to_school(state["job"]))
         # working copy for the web preview
         (Path(state["folder"]) / "draft" / "draft.json").write_text(
             draft.model_copy(update={"resume": clean}).model_dump_json(indent=2))
@@ -109,7 +111,8 @@ def build_graph(env: Env, master: Master, max_rounds: int, writer=None, patcher=
     def finish_node(state: JobState) -> dict:
         best = state["best"]
         keep_version(Path(state["folder"]) / "resume.pdf")
-        _, pdf, _ = fit_to_page(best.resume, master, best.additions, Path(state["folder"]))
+        _, pdf, _ = fit_to_page(best.resume, master, best.additions, Path(state["folder"]),
+                                returning_to_school(state["job"]))
         return {"pdf": str(pdf)}
 
     graph = StateGraph(JobState)

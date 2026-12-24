@@ -14,6 +14,7 @@ export type Preferences = {
   start_term?: string | null;
   reach?: string[];
   target?: string[];
+  startups?: string[];
 };
 
 export type Stage = {

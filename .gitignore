@@ -17,3 +17,12 @@ data/
 CLAUDE.md
 PRD.md
 skills-lock.json
+
+# Local files kept out of the repo
+CHECKLIST.md
+*.pdf
+*.docx
+Remui AI upgrade plan.md
+tests/
+config.yaml
+.env.example

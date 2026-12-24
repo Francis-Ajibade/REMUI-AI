@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 class Job(BaseModel):
     source: Literal["greenhouse", "lever", "ashby", "jsearch", "indeed", "linkedin", "glassdoor",
-                    "gnb", "manual"]
+                    "gnb", "github", "manual"]
     source_id: str
     company: str
     company_type: str | None = None

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentEvent } from "./GhostLayer";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 
 export type Choice = { label: string; value: string };
 export type QuestionItem = {

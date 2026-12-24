@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { eventTime, kindOf, ownerOf } from "./flow";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 
 export type AgentEvent = {
   id: number;

@@ -4,10 +4,10 @@ import CountUp from "./CountUp";
 import { Columns, Meter, Pipeline, RankedBars } from "./Charts";
 import type { BarRow, Bucket, PipelineStep } from "./Charts";
 import type { Activity, Applications, JobRow, LastCheck } from "./types";
-import { ArrowRightIcon, BriefcaseIcon, HomeIcon, SettingsIcon, UserIcon, PlayIcon, FileIcon, PenIcon, TargetIcon, BuildingIcon } from "./icons";
+import { ArrowRightIcon, BriefcaseIcon, HomeIcon, SettingsIcon, UserIcon, PlayIcon, FileIcon, PenIcon, TargetIcon, BuildingIcon, SendIcon, RocketIcon } from "./icons";
 import { WaitingCards } from "./Questions";
 
-export type AppPage = "home" | "jobs" | "resume" | "applications" | "demand" | "companies" | "watch" | "settings";
+export type AppPage = "home" | "jobs" | "resume" | "applications" | "outreach" | "startups" | "demand" | "companies" | "watch" | "settings";
 
 type ShellProps = {
   active: AppPage;
@@ -103,6 +103,8 @@ export function AppShell({ active, onNavigate, children }: ShellProps) {
           {item("jobs", "Jobs", <BriefcaseIcon size={18} />)}
           {item("resume", "Resume", <PenIcon size={18} />)}
           {item("applications", "Applications", <FileIcon size={18} />)}
+          {item("outreach", "Outreach", <SendIcon size={18} />)}
+          {item("startups", "Startups", <RocketIcon size={18} />)}
           {item("demand", "Skill demand", <TargetIcon size={18} />)}
           {item("companies", "Companies", <BuildingIcon size={18} />)}
           {item("watch", "Watch", <PlayIcon size={18} />)}

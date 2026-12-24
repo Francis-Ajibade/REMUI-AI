@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import CountUp from "./CountUp";
 import type { JobDetail, JobRow } from "./types";
 import { AlertIcon, ArrowLeftIcon, ArrowRightIcon, CheckIcon, SearchIcon } from "./icons";
+import { API_URL } from "./config";
 
 type Props = {
   loadJobs: () => Promise<JobRow[] | null>;
@@ -10,9 +11,8 @@ type Props = {
   onViewResume: (key: string) => void;
 };
 
-const API_URL = "http://127.0.0.1:8000";
 
-type Action = "tailor" | "skip" | "applied";
+type Action = "tailor" | "skip" | "applied" | "leads";
 
 async function runAction(key: string, action: Action): Promise<{ ok: boolean; message: string }> {
   const response = await fetch(`${API_URL}/jobs/${key}/${action}`, { method: "POST" }).catch(() => null);
@@ -84,10 +84,11 @@ const SOURCE_NAMES: Record<string, string> = {
   indeed: "Indeed",
   linkedin: "LinkedIn",
   glassdoor: "Glassdoor",
+  github: "GitHub internship list",
   manual: "Sent by you",
 };
 
-function Avatar({ company }: { company: string }) {
+export function Avatar({ company }: { company: string }) {
   let hash = 0;
   for (const letter of company) {
     hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
@@ -333,9 +334,13 @@ function DetailPane({ detail, active, onClose, onAction, onViewResume, note }: P
         {["analyzed", "shown", "tailored"].includes(detail.status) && !active && (
           <button type="button" className="secondary-button" onClick={() => onAction("skip")}>Skip</button>
         )}
+        <span className="detail-break" aria-hidden="true" />
         <a className="secondary-button" href={detail.url} target="_blank" rel="noreferrer">
           Open posting <ArrowRightIcon size={16} />
         </a>
+        {detail.status !== "rejected" && (
+          <button type="button" className="secondary-button" onClick={() => onAction("leads")}>Find leads</button>
+        )}
       </div>
       {note && <p className="detail-note">{note}</p>}
 
@@ -403,13 +408,13 @@ export default function Jobs({ loadJobs, loadJobDetail, onViewResume }: Props) {
   const [list, setList] = useState<ListName>("batch");
   const [batch, setBatch] = useState<BatchInfo | null>(null);
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<SortName>("match");
+  const [sort, setSort] = useState<SortName>("newest");
   const [workplaces, setWorkplaces] = useState<string[]>([]);
   const [employments, setEmployments] = useState<string[]>([]);
   const [closingSoon, setClosingSoon] = useState(false);
   const [juniorDev, setJuniorDev] = useState(false);
   const [summer, setSummer] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(window.location.search).get("job"));
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [detailFailed, setDetailFailed] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -445,7 +450,7 @@ export default function Jobs({ loadJobs, loadJobDetail, onViewResume }: Props) {
     const result = await runAction(selected, action);
     setNote(result.message);
     reload();
-    if (result.ok && action !== "tailor") {
+    if (result.ok && action !== "tailor" && action !== "leads") {
       loadJobDetail(selected).then((loaded) => loaded && setDetail(loaded));
     }
   }
@@ -509,7 +514,8 @@ export default function Jobs({ loadJobs, loadJobDetail, onViewResume }: Props) {
         return (first.closes_on ?? "9999").localeCompare(second.closes_on ?? "9999");
       }
       if (sort === "newest") {
-        return (second.posted_at ?? "").localeCompare(first.posted_at ?? "");
+        const newer = (second.posted_at ?? "").slice(0, 10).localeCompare((first.posted_at ?? "").slice(0, 10));
+        if (newer !== 0) return newer;
       }
       return (second.match ?? -1) - (first.match ?? -1);
     });
@@ -566,9 +572,9 @@ export default function Jobs({ loadJobs, loadJobDetail, onViewResume }: Props) {
             aria-label="Sort jobs"
             onChange={(event) => setSort(event.target.value as SortName)}
           >
+            <option value="newest">Newest</option>
             <option value="match">Best match</option>
             <option value="closing">Closing soonest</option>
-            <option value="newest">Newest</option>
           </select>
         </div>
 

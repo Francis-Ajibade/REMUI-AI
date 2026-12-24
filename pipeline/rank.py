@@ -59,7 +59,7 @@ def location_reason(job: Job, locations: list[str]) -> str | None:
     provinces = set().union(*(province_wide(place) for place in job.locations))
     for choice in locations:
         if choice == REMOTE_CHOICE:
-            if is_remote(job):
+            if is_remote(job) and not us_only(job):
                 return None
         elif words(choice.split(",")[0]) <= place_words:
             return None
@@ -79,7 +79,7 @@ def date_reason(job: Job, max_days: int, now: datetime) -> str | None:
 
 
 STUDENT_TITLE_WORDS = {"intern", "interns", "internship", "coop", "student", "students", "summer"}
-CANADA_WORDS = {"canada", "ca", "on", "qc", "bc", "ab", "mb", "sk", "ns", "nb", "nl", "pe"}
+CANADA_WORDS = {"canada", "on", "qc", "bc", "ab", "mb", "sk", "ns", "nb", "nl", "pe"}
 
 
 def student_role(job: Job) -> bool:
@@ -88,7 +88,15 @@ def student_role(job: Job) -> bool:
 
 
 def in_canada(job: Job) -> bool:
-    return bool(words(" ".join(job.locations)) & CANADA_WORDS)
+    place_words = words(" ".join(job.locations))
+    return bool(place_words & CANADA_WORDS) or any(words(name) <= place_words for name in PROVINCES.values())
+
+
+US_WORDS = {"us", "u.s", "usa", "states", "ca", "california"}
+
+
+def us_only(job: Job) -> bool:
+    return bool(words(" ".join(job.locations)) & US_WORDS) and not in_canada(job)
 
 
 def filter_reason(job: Job, preferences: Preferences, max_days: int, now: datetime) -> str | None:
@@ -112,6 +120,17 @@ def in_posting(job: Job, quote: str, text: str | None = None) -> bool:
     """True if the quote is in the posting; pass `text` to reuse a cleaned posting."""
     cleaned = squash(quote)
     return bool(cleaned) and cleaned in (text if text is not None else posting_text(job))
+
+
+RETURN_PHRASES = ("returning to school", "return to school", "returning to studies", "return to studies",
+                  "returning to your studies", "return to your studies", "returning to full-time studies",
+                  "return to full-time studies", "returning to university", "return to university")
+
+
+def returning_to_school(job: Job) -> bool:
+    """True if the posting requires returning to school."""
+    text = posting_text(job)
+    return any(phrase in text for phrase in RETURN_PHRASES)
 
 
 def avoid_reason(job: Job, analysis: JobAnalysis, dealbreakers: dict[str, str]) -> str | None:
@@ -211,3 +230,25 @@ def order_jobs(items: list[ScoredJob], today: date) -> list[ScoredJob]:
     rest.sort(key=lambda item: -item.match)
     others.sort(key=lambda item: -(item.match if item.match is not None else -1))
     return urgent + rest + others
+
+
+STRONG_MATCH = 70
+LARGE_EMPLOYERS = {"Large tech companies", "Established organizations"}
+GRAD_WORDS = {"grad", "graduate", "graduates"}
+
+
+def green_flags(item: ScoredJob, term: str) -> list[str]:
+    """Reasons to alert on a job right away."""
+    job, analysis = item.job, item.analysis
+    flags = []
+    if start_term(job, analysis) == term:
+        flags.append(term)
+    if words(job.title) & GRAD_WORDS:
+        flags.append("New grad")
+    if analysis.employment == "Part-time" and is_remote(job):
+        flags.append("Part-time remote")
+    if student_role(job) and (job.company_type or analysis.company_type) in LARGE_EMPLOYERS:
+        flags.append("Large employer")
+    if item.match is not None and item.match >= STRONG_MATCH:
+        flags.append(f"Strong match {item.match}%")
+    return flags

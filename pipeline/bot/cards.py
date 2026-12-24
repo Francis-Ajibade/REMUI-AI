@@ -1,9 +1,11 @@
 from datetime import date
 from html import escape
+from urllib.parse import quote
 
 from pipeline.analyzer import JobAnalysis, Requirement
-from pipeline.db import Preferences
-from pipeline.rank import RELEVANT_MATCH, ScoredJob, checked_status, closing_soon, counted_requirements, start_term
+from pipeline.db import Preferences, SavedLead
+from pipeline.rank import (RELEVANT_MATCH, ScoredJob, checked_status, closing_soon, counted_requirements,
+                           returning_to_school, start_term)
 from pipeline.sources.job import Job
 
 
@@ -50,6 +52,8 @@ def notes(item: ScoredJob, preferences: Preferences) -> list[str]:
              mismatch(analysis.company_type, preferences.company_types)]
     if item.match is None:
         found.append("No requirements could be checked, open the posting to read it")
+    if returning_to_school(item.job):
+        found.append("Asks you to return to school after the term: the resume will show the 2028 graduation date")
     return [note for note in found if note]
 
 
@@ -84,6 +88,11 @@ def job_card(item: ScoredJob, preferences: Preferences, valid_ids: set[str], tod
         lines.append("")
         lines += [requirement_line(r, valid_ids) for r in counted]
     return "\n".join(lines)
+
+
+def alert_text(item: ScoredJob, flags: list[str], preferences: Preferences, valid_ids: set[str],
+               today: date) -> str:
+    return f"🟢 <b>New:</b> {escape(' · '.join(flags))}\n\n{job_card(item, preferences, valid_ids, today)}"
 
 
 def details_text(job: Job, analysis: JobAnalysis) -> str:
@@ -131,3 +140,28 @@ def questions_waiting(job: Job, count: int, key: str) -> str:
 def approval_card(job: Job) -> str:
     return (f"Happy with the resume for {job.title} at {job.company}?\n"
             "Approve saves it as the version you'll apply with. Rewrite runs one more pass.")
+
+
+def linkedin_people_search(name: str, company: str) -> str:
+    """Build a LinkedIn people search link."""
+    return "https://www.linkedin.com/search/results/people/?keywords=" + quote(f"{name} {company}")
+
+
+def lead_message(lead: SavedLead) -> str:
+    """Format one lead and their drafts."""
+    lines = [f"<b>{escape(lead.name)}</b> · {escape(lead.role)}", escape(lead.why)]
+    lines.append(f"LinkedIn: {escape(lead.linkedin_url)}" if lead.linkedin_url
+                 else f"Find on LinkedIn: {escape(linkedin_people_search(lead.name, lead.company))}")
+    if lead.public_email:
+        lines.append(f"Email: {escape(lead.public_email)} (published on {escape(lead.email_source_url or '')})")
+    for draft in lead.drafts:
+        label = "Connection note" if draft.channel == "linkedin_note" else f"Email: {escape(draft.subject)}"
+        lines += ["", f"<i>{label}</i>", f"<code>{escape(draft.body)}</code>"]
+    return "\n".join(lines)
+
+
+def leads_summary(company: str, count: int) -> str:
+    if count == 0:
+        return f"Found nobody I could confirm at {company}. Try again later or look on LinkedIn yourself."
+    return (f"{count} {'person' if count == 1 else 'people'} at {company}. Nothing is sent: copy a note, send it "
+            f"yourself, then mark it sent on {WEB_URL}/outreach")

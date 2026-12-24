@@ -2,6 +2,7 @@ import logging
 import sys
 from contextlib import closing
 from functools import partial
+from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import ValidationError
@@ -10,7 +11,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
                           filters)
 
 from pipeline import db
-from pipeline.bot.handlers import button, on_error, run_command
+from pipeline.bot.handlers import button, on_error, run_command, scheduled_check, scheduled_startups
 from pipeline.onboarding import first_unanswered
 from pipeline.settings import Config, Env, load_config
 
@@ -70,7 +71,18 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(partial(button, env=env, config=config)))
     app.add_error_handler(on_error)
 
-    logging.info("Bot started with %d watchlist companies", len(config.watchlist))
+    schedule = config.schedule
+    app.job_queue.run_repeating(partial(scheduled_check, env=env, config=config, quick=True),
+                                interval=schedule.poll_minutes * 60, first=30, name="poll")
+    for at in schedule.checks:
+        app.job_queue.run_daily(partial(scheduled_check, env=env, config=config, quick=False),
+                                time=at.replace(tzinfo=ZoneInfo(schedule.timezone)), name=f"check {at:%H:%M}")
+    app.job_queue.run_daily(partial(scheduled_startups, env=env, config=config),
+                            time=schedule.startup_search.replace(tzinfo=ZoneInfo(schedule.timezone)),
+                            name="startups")
+
+    logging.info("Bot started with %d watchlist companies, polling every %d minutes",
+                 len(config.watchlist), schedule.poll_minutes)
     app.run_polling()
 
 

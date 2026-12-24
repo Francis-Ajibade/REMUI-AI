@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { JobDetail } from "./types";
 import type { AgentEvent } from "./GhostLayer";
 import { QuestionCard, useWaiting } from "./Questions";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 const POLL_MS = 700;
 const NEW = "new";
 const MIN_DESCRIPTION = 300;
@@ -353,6 +353,21 @@ export function ResumePage() {
     if (path === "tailor" && result.ok) { setLive(null); setLabel("Getting started"); fetchSessions(); }
   }
 
+  async function decide(path: "skip" | "applied") {
+    if (!key || key === NEW) return;
+    const response = await fetch(`${API_URL}/jobs/${key}/${path}`, { method: "POST" }).catch(() => null);
+    const result = response?.ok ? await response.json() : { ok: false, message: "The Remui server didn't answer." };
+    setNotice(result.message);
+    if (!result.ok) return;
+    setJob((current) => (current ? { ...current, status: path === "skip" ? "skipped" : "applied" } : current));
+    reloadWaiting();
+    if (path === "skip") {
+      const next = sessions.find((s) => s.key !== key);
+      setKey(next?.key ?? NEW);
+    }
+    fetchSessions();
+  }
+
   async function upload(file: File | undefined) {
     if (!file || !key || key === NEW) return;
     if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
@@ -425,7 +440,16 @@ export function ResumePage() {
                     .filter(Boolean).join(" · ")}
                 </p>
               </div>
-              {job?.url ? <a className="ws-job-link" href={job.url} target="_blank" rel="noreferrer">Open posting ↗</a> : null}
+              <div className="ws-job-actions">
+                {job?.url ? <a className="ws-job-link" href={job.url} target="_blank" rel="noreferrer">Open posting ↗</a> : null}
+                {job && !running && !["applied", "skipped"].includes(job.status) ? (
+                  <>
+                    <button type="button" className="ws-ghost-button" onClick={() => decide("skip")}>Skip</button>
+                    <button type="button" className="ws-solid-button" onClick={() => decide("applied")}>I applied</button>
+                  </>
+                ) : null}
+                {job?.status === "applied" ? <span className="ws-job-done">✓ Applied</span> : null}
+              </div>
             </header>
 
             <div className="ws-chat" ref={chat}>

@@ -4,6 +4,8 @@ import { AppShell, HomePage } from "./Home";
 import type { AppPage } from "./Home";
 import { Watch } from "./Watch";
 import { ApplicationsPage } from "./ApplicationsPage";
+import { OutreachPage } from "./OutreachPage";
+import { StartupsPage } from "./StartupsPage";
 import { DemandPage } from "./DemandPage";
 import { CompaniesPage } from "./CompaniesPage";
 import { GhostLayer } from "./GhostLayer";
@@ -23,8 +25,8 @@ import {
   CursorIcon,
   SendIcon,
 } from "./icons";
+import { API_URL } from "./config";
 
-const API_URL = "http://127.0.0.1:8000";
 const SERVER_DOWN =
   "Couldn't reach the Remui server. Make sure it's running on your Mac, then try again.";
 
@@ -625,7 +627,7 @@ export default function App() {
     return <Landing onStart={() => goTo("/setup")} />;
   }
 
-  const active: AppPage = path.startsWith("/settings") ? "settings" : path.startsWith("/jobs") ? "jobs" : path.startsWith("/watch") ? "watch" : path.startsWith("/applications") ? "applications" : path.startsWith("/demand") ? "demand" : path.startsWith("/companies") ? "companies" : path.startsWith("/resume") ? "resume" : "home";
+  const active: AppPage = path.startsWith("/settings") ? "settings" : path.startsWith("/jobs") ? "jobs" : path.startsWith("/watch") ? "watch" : path.startsWith("/applications") ? "applications" : path.startsWith("/outreach") ? "outreach" : path.startsWith("/startups") ? "startups" : path.startsWith("/demand") ? "demand" : path.startsWith("/companies") ? "companies" : path.startsWith("/resume") ? "resume" : "home";
   return (
     <AppShell active={active} onNavigate={navigate}>
       <GhostLayer />
@@ -635,6 +637,10 @@ export default function App() {
         <Watch />
       ) : active === "applications" ? (
         <ApplicationsPage />
+      ) : active === "outreach" ? (
+        <OutreachPage onOpenJob={(key) => goTo(`/jobs?job=${key}`)} />
+      ) : active === "startups" ? (
+        <StartupsPage onOpenJob={(key) => goTo(`/jobs?job=${key}`)} />
       ) : active === "demand" ? (
         <DemandPage />
       ) : active === "companies" ? (

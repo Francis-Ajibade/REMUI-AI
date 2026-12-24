@@ -64,8 +64,12 @@ def to_job(company: Company, raw: dict) -> Job:
 async def fetch_jobs(client: httpx.AsyncClient, company: Company) -> list[Job]:
     response = await client.get(URL.format(slug=company.slug))
     response.raise_for_status()
+    return parse(company, response.json())
+
+
+def parse(company: Company, data: list) -> list[Job]:
     jobs = []
-    for raw in response.json():
+    for raw in data:
         try:
             jobs.append(to_job(company, raw))
         except (KeyError, ValidationError):

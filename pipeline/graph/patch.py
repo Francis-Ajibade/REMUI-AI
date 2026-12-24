@@ -49,6 +49,8 @@ def apply_patch(resume: Resume, patch: PatchDraft, jobs: frozenset[str] = frozen
         new.summary = patch.summary
     if patch.skills is not None:
         new.skills = patch.skills
+    if patch.coursework is not None:
+        new.coursework = patch.coursework
     return new
 
 

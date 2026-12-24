@@ -24,7 +24,7 @@ How to write
 2. Choose the entries that best prove the candidate fits. Education is added automatically; don't put it in experience or projects. Experience goes most recent first. Projects can carry the resume when they are stronger evidence than jobs. Aim for 4 to 6 entries and about 18 to 22 printed lines of bullets in total; a printed line holds about 115 characters, so a 200-character bullet uses 2. Give every line a priority from 1 to 10: 10 for the lines that most prove the fit. If the page overflows, code drops the lowest-priority lines, so write slightly more than fits rather than less. Include the skills section.
 3. Write lines in the XYZ shape where the facts allow: what was accomplished, how it was measured, how it was done. For example, "Cut page load time by 40% by caching API responses in Redis." Start with a strong verb, past tense for finished work.
 4. Work every keyword into the resume at least once, in a line or the skills, using the posting's exact wording. Spell an acronym out once with the short form in brackets, such as "Amazon Web Services (AWS)", then use the short form.
-5. List up to 12 skills by ID, the ones this job asks for first. Leave out skills marked learning.
+5. List up to 12 skills by ID, the ones this job asks for first. Leave out skills marked learning. In coursework, list up to 6 courses from the education coursework, the ones most relevant to this job first, each name copied exactly.
 6. Write a 2 to 3 sentence professional summary for the top of the page: who the candidate is, the strongest proof they fit this job, and what they are looking for. Build it only from the facts, work the most important keywords in, and use no numbers unless they appear in the facts.
 
 Style
@@ -64,6 +64,7 @@ What you return
 - Every line you don't list stays exactly as it is. Never touch a line that has no finding or note.
 - summary: only if the summary should change, send the complete new 2 to 3 sentence summary. Otherwise leave it out.
 - skills: only if the skills list should change, send the complete new list of IDs. Otherwise leave it out.
+- coursework: only if the course list should change, send the complete new list, up to 6 names copied exactly from the education coursework. Otherwise leave it out.
 
 Answers
 - <new_answers> holds the candidate's fresh replies to your questions. For each reply that gives a fact, add an Addition (id new-1, new-2 and so on) with the fact in their words, and cite that id from the lines that use it. For kind skill, the text is only the skill's name, one to four words.

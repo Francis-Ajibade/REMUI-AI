@@ -208,3 +208,13 @@ export function BuildingIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function RocketIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2" />
+      <path d="M9 18l-3-3c1-4 4.5-9.5 10-11.5 1.3-.5 2.8-.5 3.5-.5 0 .7 0 2.2-.5 3.5C17 12 12 15.5 9 18z" />
+      <circle cx="15" cy="9" r="1.6" />
+    </Svg>
+  );
+}

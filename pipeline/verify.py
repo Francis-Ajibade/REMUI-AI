@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from pipeline.export import addition_skill
+from pipeline.export import MAX_COURSES, addition_skill
 from pipeline.graph.schemas import Addition, CodeKind, Entry, Keyword, Line, Mistake, Question, Resume
 from pipeline.master import Bullet, Master
 
@@ -50,6 +50,10 @@ def removal(line: Line, bullets: dict[str, Bullet]) -> tuple[CodeKind, str] | No
     return None
 
 
+def blocked(text: str, never_claim: list[str]) -> str | None:
+    return next((term for term in never_claim if names_tool(text, term)), None)
+
+
 def unbacked_tools(line: Line, bullets: dict[str, Bullet], stack: set[str], tools: set[str]) -> list[str]:
     cited = [bullets[i] for i in line.evidence_ids]
     allowed = stack | {t for b in cited for t in b.tools}
@@ -72,7 +76,8 @@ def verify(resume: Resume, master: Master, additions: list[Addition]) -> tuple[R
         bullets = by_entry.get(entry.entry_id, {})
         kept = []
         for line in entry.lines:
-            reason = removal(line, bullets)
+            term = blocked(line.text, master.never_claim)
+            reason = removal(line, bullets) or (("blocked_term", f"{term} is on the never-claim list") if term else None)
             if reason:
                 removed.append(Mistake(kind=reason[0], line=line.text, note=reason[1]))
                 continue
@@ -87,17 +92,37 @@ def verify(resume: Resume, master: Master, additions: list[Addition]) -> tuple[R
     skills = {s.id for s in master.skills} | {a.id for a in additions if a.kind == "skill"}
     removed += [Mistake(kind="unbacked_line", line=s, note=f"{s} is not a skill in master.yaml or your answers")
                 for s in resume.skills if s not in skills]
-    # summary numbers must appear in the facts (no evidence IDs)
+    # check the summary's numbers
     backed = {n for bullets in by_entry.values() for b in bullets.values() for n in NUMBER.findall(b.text)}
-    for number in NUMBER.findall(resume.summary):
-        if number not in backed:
-            removed.append(Mistake(kind="invented_number", line=resume.summary,
-                                   note=f"{number} is not in the facts; the summary carries no new numbers"))
+    summary_problems = [Mistake(kind="invented_number", line=resume.summary,
+                                note=f"{number} is not in the facts; the summary carries no new numbers")
+                        for number in NUMBER.findall(resume.summary) if number not in backed]
+    if term := blocked(resume.summary, master.never_claim):
+        summary_problems.append(Mistake(kind="blocked_term", line=resume.summary,
+                                        note=f"{term} is on the never-claim list"))
+    removed += summary_problems
+    names = {s.id: s.name for s in master.skills} | {a.id: addition_skill(a) for a in additions if a.kind == "skill"}
+    shown_skills = []
+    for skill_id in resume.skills:
+        if skill_id not in skills:
+            continue
+        if term := blocked(names[skill_id], master.never_claim):
+            removed.append(Mistake(kind="blocked_term", line=names[skill_id], note=f"{term} is on the never-claim list"))
+            continue
+        shown_skills.append(skill_id)
+    known_courses = {c for e in master.education for c in e.coursework}
+    removed += [Mistake(kind="unbacked_line", line=c, note="not a course in master.yaml")
+                for c in resume.coursework if c not in known_courses]
+    courses = [c for c in resume.coursework if c in known_courses]
+    if len(courses) > MAX_COURSES:
+        removed.append(Mistake(kind="too_many_courses", line=", ".join(courses),
+                               note=f"{len(courses)} courses; only the first {MAX_COURSES} are shown"))
     clean = Resume(
-        summary=resume.summary,
+        summary="" if summary_problems else resume.summary,
         experience=[e for e in (check(e, jobs) for e in resume.experience) if e],
         projects=[e for e in (check(e, projects) for e in resume.projects) if e],
-        skills=[s for s in resume.skills if s in skills],
+        skills=shown_skills,
+        coursework=courses[:MAX_COURSES],
     )
     return clean, removed, questions
 
@@ -156,7 +181,7 @@ def page_check(pdf: Path) -> list[Mistake]:
                     note=f"{spill} printed lines spill past page 1; cut or shorten at least that many")]
 
 
-HARD = {"unbacked_line", "invented_number", "em_dash", "over_one_page"}  # truth and Rule 6 block; the rest is feedback
+HARD = {"unbacked_line", "invented_number", "em_dash", "over_one_page", "blocked_term"}
 
 
 def still_to_fix(problems: list[Mistake], hits: int, total: int) -> list[str]:

@@ -1,6 +1,7 @@
+import asyncio
 import logging
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
@@ -10,13 +11,15 @@ from telegram.ext import ContextTypes
 
 from pipeline import db
 from pipeline.analyzer import JobAnalysis
-from pipeline.bot.cards import (applied_reply, approval_card, details_text, job_card, questions_waiting,
-                                tailored_caption, tailoring_started)
+from pipeline.bot.cards import (alert_text, applied_reply, approval_card, details_text, job_card, lead_message,
+                                leads_summary, questions_waiting, tailored_caption, tailoring_started)
 from pipeline.check import OPEN, current_batch, run_check, scored
 from pipeline.master import evidence_ids, load_master
 from pipeline.onboarding import first_unanswered
-from pipeline.rank import ScoredJob, fingerprint
+from pipeline.outreach import LEAD_TIMEOUT, find_leads
+from pipeline.rank import ScoredJob, fingerprint, green_flags
 from pipeline.settings import Config, Env
+from pipeline.startups import find_startups
 from pipeline.sources.job import Job
 from pipeline.tailor import AlreadyTailoring, DailyCapReached, Waiting, folder, folder_name, tailor
 
@@ -34,7 +37,8 @@ def card_buttons(item: ScoredJob) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("Tailor", callback_data=f"tailor:{key}"),
          InlineKeyboardButton("Skip", callback_data=f"skip:{key}"),
          InlineKeyboardButton("Details", callback_data=f"details:{key}")],
-        [InlineKeyboardButton("I applied", callback_data=f"applied:{key}")],
+        [InlineKeyboardButton("I applied", callback_data=f"applied:{key}"),
+         InlineKeyboardButton("Find leads", callback_data=f"leads:{key}")],
     ])
 
 
@@ -109,6 +113,98 @@ async def run_command(update: Update, context: ContextTypes.DEFAULT_TYPE, env: E
     await send_next(context.bot, env, config)
 
 
+ALERT_HOURS = 48
+
+
+def alert_term(preferences: db.Preferences, today: date) -> str:
+    """Pick the work term to flag."""
+    if preferences.start_term and preferences.start_term[-4:].isdigit():
+        return preferences.start_term
+    return f"Summer {today.year + 1 if today.month >= 9 else today.year}"
+
+
+def fresh_posting(job: Job, now: datetime) -> bool:
+    if job.posted_at is None:
+        return False
+    posted = job.posted_at if job.posted_at.tzinfo else job.posted_at.replace(tzinfo=timezone.utc)
+    return now - posted <= timedelta(hours=ALERT_HOURS)
+
+
+async def send_alerts(bot: Bot, env: Env, config: Config, preferences: db.Preferences,
+                      items: list[ScoredJob]) -> None:
+    """Send green-flag jobs right away and add them to the batch."""
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo(config.schedule.timezone)).date()
+    term, valid_ids = alert_term(preferences, today), evidence_ids(load_master())
+    for item in items:
+        flags = green_flags(item, term)
+        if not flags or not fresh_posting(item.job, now):
+            continue
+        try:
+            message = await bot.send_message(env.telegram_user_id,
+                                             alert_text(item, flags, preferences, valid_ids, today),
+                                             parse_mode=ParseMode.HTML, reply_markup=card_buttons(item),
+                                             disable_web_page_preview=True)
+        except TelegramError as error:
+            logging.error("Alert not sent: %s", type(error).__name__)
+            continue
+        key = fingerprint(item.job)
+        with closing(db.connect()) as conn:
+            db.add_to_batch(conn, env.telegram_user_id, key, message.message_id)
+            db.log_event(conn, env.telegram_user_id, "manager", "completed",
+                         f"Alerted you to {item.job.title} at {item.job.company}: {', '.join(flags)}",
+                         target=f"job-{db.job_key(key)}", fingerprint=key)
+
+
+async def scheduled_check(context: ContextTypes.DEFAULT_TYPE, env: Env, config: Config, quick: bool) -> None:
+    """Run the quick poll or a full check."""
+    if context.bot_data.get("checking"):
+        return
+    with closing(db.connect()) as conn:
+        prefs = db.load_preferences(conn, env.telegram_user_id)
+    if prefs is None or first_unanswered(prefs) is not None:
+        return
+    context.bot_data["checking"] = True
+    since = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with closing(db.connect()) as conn:
+            etags = db.load_etags(conn) if quick else {}
+            ranked = await run_check(conn, env, config, env.telegram_user_id, quick, etags)
+            db.save_etags(conn, etags)
+            fresh = db.analyzed_since(conn, env.telegram_user_id, since)
+    except Exception as error:
+        logging.error("Scheduled check stopped: %s", type(error).__name__)
+        return
+    finally:
+        context.bot_data["checking"] = False
+    await send_alerts(context.bot, env, config, prefs, [item for item in ranked if fingerprint(item.job) in fresh])
+    if not quick:
+        await send_next(context.bot, env, config)
+
+
+async def scheduled_startups(context: ContextTypes.DEFAULT_TYPE, env: Env, config: Config) -> None:
+    """Find founders and drafts for new startups."""
+    if context.bot_data.get("startups"):
+        return
+    with closing(db.connect()) as conn:
+        prefs = db.load_preferences(conn, env.telegram_user_id)
+    if prefs is None or first_unanswered(prefs) is not None:
+        return
+    context.bot_data["startups"] = True
+    try:
+        with closing(db.connect()) as conn:
+            saved = await find_startups(conn, env, load_master(), prefs, env.telegram_user_id,
+                                        config.caps.startups_per_day)
+    except Exception as error:
+        logging.error("Startup search stopped: %s", type(error).__name__)
+        return
+    finally:
+        context.bot_data["startups"] = False
+    if saved:
+        await context.bot.send_message(env.telegram_user_id, f"Found founders at {len(saved)} startups: "
+                                       f"{', '.join(saved)}. Their drafts are on the Startups page.")
+
+
 async def mark_card(message: Message, label: str, url: str) -> None:
     await message.edit_text(f"{message.text_html}\n\n<i>{label}</i>", parse_mode=ParseMode.HTML,
                             reply_markup=InlineKeyboardMarkup([open_button(url)]),
@@ -153,6 +249,7 @@ async def deliver(bot: Bot, chat_id: int, env: Env, key: str, job_fingerprint: s
 
 async def tailor_and_reply(context: ContextTypes.DEFAULT_TYPE, message: Message, env: Env, config: Config,
                            key: str, job_fingerprint: str, job: Job) -> None:
+    result = None
     try:
         with closing(db.connect()) as conn:  # new connection: the tap's one is closed
             result = await tailor(conn, env, config, load_master(), env.telegram_user_id, job_fingerprint,
@@ -167,6 +264,35 @@ async def tailor_and_reply(context: ContextTypes.DEFAULT_TYPE, message: Message,
         await deliver(context.bot, message.chat_id, env, key, job_fingerprint, job, result)
     finally:
         context.bot_data.get("tailoring", set()).discard(job_fingerprint)
+    finding = context.bot_data.setdefault("finding", set())
+    if result is None or isinstance(result, Waiting) or job_fingerprint in finding:
+        return
+    with closing(db.connect()) as conn:
+        if db.lead_names(conn, env.telegram_user_id, job_fingerprint):
+            return
+    finding.add(job_fingerprint)
+    await leads_and_reply(context, message, env, job_fingerprint, job, each=False)
+
+
+async def leads_and_reply(context: ContextTypes.DEFAULT_TYPE, message: Message, env: Env, job_fingerprint: str,
+                          job: Job, each: bool = True) -> None:
+    try:
+        with closing(db.connect()) as conn:
+            leads = await asyncio.wait_for(
+                find_leads(conn, env, load_master(), env.telegram_user_id, job_fingerprint, job), LEAD_TIMEOUT)
+    except TimeoutError:
+        await message.reply_text(f"Stopped looking for people at {job.company} after {LEAD_TIMEOUT // 60} minutes. "
+                                 "Anyone found so far is on the Outreach page.")
+        return
+    except Exception as error:
+        await message.reply_text(f"The lead search stopped ({type(error).__name__}). Try again later.")
+        return
+    finally:
+        context.bot_data.get("finding", set()).discard(job_fingerprint)
+    if each:
+        for lead in leads:
+            await message.reply_text(lead_message(lead), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    await message.reply_text(leads_summary(job.company, len(leads)))
 
 
 async def button(update: Update, context: ContextTypes.DEFAULT_TYPE, env: Env, config: Config) -> None:
@@ -203,6 +329,15 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE, env: Env, c
             # run in the background so the bot stays responsive
             context.application.create_task(
                 tailor_and_reply(context, query.message, env, config, key, job_fingerprint, job))
+        elif action == "leads":
+            finding = context.bot_data.setdefault("finding", set())
+            if job_fingerprint in finding:
+                await query.answer("Already looking.")
+                return
+            finding.add(job_fingerprint)
+            await query.answer()
+            await query.message.reply_text(f"Looking for people at {job.company}. This takes a minute or two.")
+            context.application.create_task(leads_and_reply(context, query.message, env, job_fingerprint, job))
         elif action == "details":
             await query.answer()
             await send_long(query.message, details_text(job, JobAnalysis.model_validate(analysis)))
@@ -210,6 +345,8 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE, env: Env, c
             await query.answer(f"Already {status}.")
         elif action == "skip":
             db.set_job_status(conn, env.telegram_user_id, job_fingerprint, "skipped")
+            if waiting := db.waiting_run(conn, env.telegram_user_id, job_fingerprint):
+                db.finish_run(conn, waiting[0])
             db.log_event(conn, env.telegram_user_id, "you", "completed", f"Skipped {job.title} at {job.company}",
                          target=f"job-{key}", fingerprint=job_fingerprint)
             await query.answer("Skipped")
@@ -217,6 +354,11 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE, env: Env, c
             await send_next(context.bot, env, config)
         elif action == "applied":
             db.save_application(conn, env.telegram_user_id, job_fingerprint, job)
+            pdf = folder(env, job_fingerprint) / "resume.pdf"
+            if pdf.exists():
+                db.save_document(conn, env.telegram_user_id, pdf)
+            if waiting := db.waiting_run(conn, env.telegram_user_id, job_fingerprint):
+                db.finish_run(conn, waiting[0])
             db.log_event(conn, env.telegram_user_id, "you", "completed", f"Applied to {job.title} at {job.company}",
                          target=f"job-{key}", fingerprint=job_fingerprint)
             applied = db.applied_today(conn, env.telegram_user_id, ZoneInfo(config.schedule.timezone))
